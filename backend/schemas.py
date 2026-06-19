@@ -66,6 +66,7 @@ class SetupTemplateCreate(SetupTemplateBase):
 
 class SetupTemplateResponse(SetupTemplateBase):
     id: int
+    is_active: int
     created_at: datetime
 
     class Config:
@@ -84,6 +85,7 @@ class EquipmentPackageCreate(EquipmentPackageBase):
 
 class EquipmentPackageResponse(EquipmentPackageBase):
     id: int
+    is_active: int
     created_at: datetime
 
     class Config:
