@@ -166,13 +166,13 @@ class TaskResponse(TaskBase):
     deadline: Optional[datetime]
     created_at: datetime
     updated_at: datetime
-    meeting_room: MeetingRoomResponse
-    template: SetupTemplateResponse
-    equipment_package: EquipmentPackageResponse
-    time_slot: TimeSlotResponse
-    applicant: UserResponse
-    staff: Optional[UserResponse]
-    history: List[TaskHistoryResponse]
+    meeting_room: Optional[MeetingRoomResponse] = None
+    template: Optional[SetupTemplateResponse] = None
+    equipment_package: Optional[EquipmentPackageResponse] = None
+    time_slot: Optional[TimeSlotResponse] = None
+    applicant: Optional[UserResponse] = None
+    staff: Optional[UserResponse] = None
+    history: List[TaskHistoryResponse] = []
 
     class Config:
         from_attributes = True
