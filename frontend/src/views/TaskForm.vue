@@ -2,7 +2,7 @@
   <div class="task-form">
     <el-card>
       <template #header>
-        <span>创建布置任务</span>
+        <span>{{ isEdit ? '编辑布置任务' : '创建布置任务' }}</span>
       </template>
       <el-form :model="form" :rules="rules" ref="formRef" label-width="120px">
         <el-form-item label="任务标题" prop="title">
@@ -34,11 +34,20 @@
         <el-form-item label="座位数" prop="seats">
           <el-input-number v-model="form.seats" :min="1" :max="1000" />
         </el-form-item>
+        <el-form-item label="优先级" prop="priority">
+          <el-select v-model="form.priority" placeholder="请选择优先级" style="width: 100%">
+            <el-option label="普通" value="normal" />
+            <el-option label="紧急" value="urgent" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="最晚完成时间" prop="deadline">
+          <el-date-picker v-model="form.deadline" type="datetime" placeholder="选择截止时间" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" />
+        </el-form-item>
         <el-form-item label="备注" prop="remarks">
           <el-input v-model="form.remarks" type="textarea" :rows="4" placeholder="请输入备注" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="handleSubmit" :loading="loading">提交</el-button>
+          <el-button type="primary" @click="handleSubmit" :loading="loading">{{ isEdit ? '保存修改' : '提交' }}</el-button>
           <el-button @click="$router.back()">取消</el-button>
         </el-form-item>
       </el-form>
@@ -47,11 +56,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, onMounted, computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   createTask,
+  updateTask,
+  getTask,
   getMeetingRooms,
   getSetupTemplates,
   getEquipmentPackages,
@@ -59,9 +70,13 @@ import {
 } from '@/api'
 import type { MeetingRoom, SetupTemplate, EquipmentPackage, TimeSlot } from '@/types'
 
+const route = useRoute()
 const router = useRouter()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+
+const isEdit = computed(() => !!route.params.id)
+const taskId = computed(() => Number(route.params.id))
 
 const rooms = ref<MeetingRoom[]>([])
 const templates = ref<SetupTemplate[]>([])
@@ -76,6 +91,8 @@ const form = reactive({
   time_slot_id: null as unknown as number,
   meeting_date: '',
   seats: 10,
+  priority: 'normal' as string,
+  deadline: null as string | null,
   remarks: ''
 })
 
@@ -102,14 +119,40 @@ const loadOptions = async () => {
   slots.value = slotsRes
 }
 
+const loadTaskData = async () => {
+  if (!isEdit.value) return
+  try {
+    const task: any = await getTask(taskId.value)
+    form.title = task.title
+    form.meeting_room_id = task.meeting_room_id
+    form.template_id = task.template_id
+    form.equipment_package_id = task.equipment_package_id
+    form.time_slot_id = task.time_slot_id
+    form.meeting_date = task.meeting_date
+    form.seats = task.seats
+    form.priority = task.priority || 'normal'
+    form.deadline = task.deadline
+    form.remarks = task.remarks || ''
+  } catch (error) {
+    console.error(error)
+    ElMessage.error('加载任务数据失败')
+  }
+}
+
 const handleSubmit = async () => {
   if (!formRef.value) return
   await formRef.value.validate(async (valid) => {
     if (valid) {
       loading.value = true
       try {
-        await createTask(form)
-        ElMessage.success('创建成功')
+        const submitData = { ...form }
+        if (isEdit.value) {
+          await updateTask(taskId.value, submitData)
+          ElMessage.success('修改成功')
+        } else {
+          await createTask(submitData)
+          ElMessage.success('创建成功')
+        }
         router.push('/tasks')
       } catch (error) {
         console.error(error)
@@ -120,8 +163,11 @@ const handleSubmit = async () => {
   })
 }
 
-onMounted(() => {
-  loadOptions()
+onMounted(async () => {
+  await loadOptions()
+  if (isEdit.value) {
+    await loadTaskData()
+  }
 })
 </script>
 

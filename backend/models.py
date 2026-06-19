@@ -56,6 +56,7 @@ class SetupTemplate(Base):
     description = Column(Text)
     default_seats = Column(Integer)
     layout_config = Column(JSON)
+    is_active = Column(Integer, default=1)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -66,6 +67,7 @@ class EquipmentPackage(Base):
     name = Column(String, unique=True, index=True)
     description = Column(Text)
     items = Column(JSON)
+    is_active = Column(Integer, default=1)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

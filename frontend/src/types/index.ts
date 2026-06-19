@@ -22,6 +22,7 @@ export interface SetupTemplate {
   description: string
   default_seats: number
   layout_config: any
+  is_active: number
   created_at: string
 }
 
@@ -30,6 +31,7 @@ export interface EquipmentPackage {
   name: string
   description: string
   items: any
+  is_active: number
   created_at: string
 }
 
