@@ -5,6 +5,7 @@
         <div class="card-header">
           <span>任务详情</span>
           <div>
+            <el-button v-if="canEdit" type="warning" @click="$router.push(`/tasks/${taskId}/edit`)">编辑</el-button>
             <el-button v-if="canUndo" :disabled="!hasUpdateHistory" @click="handleUndo">
               <el-icon><RefreshLeft /></el-icon>撤销
             </el-button>
@@ -137,6 +138,14 @@ const canRework = computed(() => {
 const canCancel = computed(() => {
   return task.value.status !== 'completed' && task.value.status !== 'cancelled' &&
     (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userStore.userId))
+})
+
+const canEdit = computed(() => {
+  if (userRole.value === 'admin') return true
+  if (userRole.value === 'applicant' && task.value.applicant_id === userStore.userId) {
+    return task.value.status !== 'completed' && task.value.status !== 'cancelled'
+  }
+  return false
 })
 
 const getStatusType = (status: TaskStatus) => {
