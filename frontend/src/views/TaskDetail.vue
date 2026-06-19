@@ -5,6 +5,7 @@
         <div class="card-header">
           <span>任务详情</span>
           <div>
+            <el-button v-if="canEdit" @click="$router.push(`/tasks/${task.id}/edit`)">编辑</el-button>
             <el-button v-if="canUndo" :disabled="!hasUpdateHistory" @click="handleUndo">
               <el-icon><RefreshLeft /></el-icon>撤销
             </el-button>
@@ -21,14 +22,17 @@
         <el-descriptions-item label="状态">
           <el-tag :type="getStatusType(task.status)">{{ statusMap[task.status] }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="会议室">{{ task.meeting_room?.name }}</el-descriptions-item>
-        <el-descriptions-item label="布置模板">{{ task.template?.name }}</el-descriptions-item>
-        <el-descriptions-item label="设备包">{{ task.equipment_package?.name }}</el-descriptions-item>
-        <el-descriptions-item label="时段">{{ task.time_slot?.name }}</el-descriptions-item>
+        <el-descriptions-item label="会议室">{{ task.meeting_room?.name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="布置模板">{{ task.template?.name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="设备包">{{ task.equipment_package?.name || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="时段">{{ task.time_slot?.name || '-' }}</el-descriptions-item>
         <el-descriptions-item label="会议日期">{{ task.meeting_date }}</el-descriptions-item>
         <el-descriptions-item label="座位数">{{ task.seats }}</el-descriptions-item>
         <el-descriptions-item label="申请人">{{ task.applicant?.full_name }}</el-descriptions-item>
         <el-descriptions-item label="会务人员">{{ task.staff?.full_name || '-' }}</el-descriptions-item>
+        <el-descriptions-item v-if="task.rework_reason" label="返工原因" :span="2">
+          <span style="color: #e6a23c">{{ task.rework_reason }}</span>
+        </el-descriptions-item>
         <el-descriptions-item label="备注" :span="2">{{ task.remarks || '-' }}</el-descriptions-item>
       </el-descriptions>
 
@@ -53,8 +57,8 @@
           <el-card>
             <h4>{{ getActionText(item.action) }}</h4>
             <p v-if="item.field_name">字段: {{ item.field_name }}</p>
-            <p v-if="item.old_value !== null">原值: {{ JSON.stringify(item.old_value) }}</p>
-            <p v-if="item.new_value !== null">新值: {{ JSON.stringify(item.new_value) }}</p>
+            <p v-if="item.old_value !== null && item.old_value !== undefined">原值: {{ formatValue(item.old_value) }}</p>
+            <p v-if="item.new_value !== null && item.new_value !== undefined">新值: {{ formatValue(item.new_value) }}</p>
           </el-card>
         </el-timeline-item>
       </el-timeline>
@@ -92,6 +96,7 @@ const showReworkDialog = ref(false)
 const reworkReason = ref('')
 
 const userRole = computed(() => userStore.userRole)
+const userId = computed(() => userStore.userId)
 
 const hasUpdateHistory = computed(() => {
   return task.value.history?.some(h => h.action === 'update')
@@ -101,12 +106,22 @@ const hasUndoHistory = computed(() => {
   return task.value.history?.some(h => h.action === 'undo')
 })
 
+const isOwner = computed(() => {
+  return userRole.value === 'admin' ||
+    (userRole.value === 'applicant' && task.value.applicant_id === userId.value)
+})
+
 const canUndo = computed(() => {
-  return userRole.value === 'admin' || userRole.value === 'applicant'
+  return isOwner.value
 })
 
 const canRedo = computed(() => {
-  return userRole.value === 'admin' || userRole.value === 'applicant'
+  return isOwner.value
+})
+
+const canEdit = computed(() => {
+  return isOwner.value &&
+    (task.value.status === 'pending_confirm' || task.value.status === 'pending_setup')
 })
 
 const canAccept = computed(() => {
@@ -116,27 +131,31 @@ const canAccept = computed(() => {
 
 const canStart = computed(() => {
   return task.value.status === 'pending_setup' &&
-    (userRole.value === 'admin' || userRole.value === 'staff')
+    (userRole.value === 'admin' ||
+      (userRole.value === 'staff' && task.value.staff_id === userId.value))
 })
 
 const canFinish = computed(() => {
   return task.value.status === 'setting_up' &&
-    (userRole.value === 'admin' || userRole.value === 'staff')
+    (userRole.value === 'admin' ||
+      (userRole.value === 'staff' && task.value.staff_id === userId.value))
 })
 
 const canAcceptComplete = computed(() => {
   return task.value.status === 'pending_accept' &&
-    (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userStore.userId))
+    (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userId.value))
 })
 
 const canRework = computed(() => {
   return task.value.status === 'pending_accept' &&
-    (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userStore.userId))
+    (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userId.value))
 })
 
 const canCancel = computed(() => {
-  return task.value.status !== 'completed' && task.value.status !== 'cancelled' &&
-    (userRole.value === 'admin' || (userRole.value === 'applicant' && task.value.applicant_id === userStore.userId))
+  if (task.value.status === 'completed' || task.value.status === 'cancelled') return false
+  if (userRole.value === 'admin') return true
+  if (userRole.value === 'applicant' && task.value.applicant_id === userId.value) return true
+  return false
 })
 
 const getStatusType = (status: TaskStatus) => {
@@ -156,9 +175,15 @@ const getActionText = (action: string) => {
     create: '创建任务',
     update: '更新信息',
     undo: '撤销操作',
+    redo: '重做操作',
     status_change: '状态变更'
   }
   return map[action] || action
+}
+
+const formatValue = (val: any) => {
+  if (typeof val === 'object') return JSON.stringify(val)
+  return String(val)
 }
 
 const loadTask = async () => {
@@ -175,8 +200,9 @@ const handleStatusChange = async (status: TaskStatus) => {
     await updateTaskStatus(taskId, { status })
     ElMessage.success('操作成功')
     loadTask()
-  } catch (error) {
-    console.error(error)
+  } catch (error: any) {
+    const msg = error?.response?.data?.detail || '操作失败'
+    ElMessage.error(msg)
   }
 }
 
@@ -191,8 +217,9 @@ const handleRework = async () => {
     showReworkDialog.value = false
     reworkReason.value = ''
     loadTask()
-  } catch (error) {
-    console.error(error)
+  } catch (error: any) {
+    const msg = error?.response?.data?.detail || '操作失败'
+    ElMessage.error(msg)
   }
 }
 
@@ -201,8 +228,9 @@ const handleUndo = async () => {
     await undoTask(taskId)
     ElMessage.success('撤销成功')
     loadTask()
-  } catch (error) {
-    console.error(error)
+  } catch (error: any) {
+    const msg = error?.response?.data?.detail || '撤销失败'
+    ElMessage.error(msg)
   }
 }
 
@@ -211,8 +239,9 @@ const handleRedo = async () => {
     await redoTask(taskId)
     ElMessage.success('重做成功')
     loadTask()
-  } catch (error) {
-    console.error(error)
+  } catch (error: any) {
+    const msg = error?.response?.data?.detail || '重做失败'
+    ElMessage.error(msg)
   }
 }
 

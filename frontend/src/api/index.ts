@@ -33,7 +33,12 @@ export const createTimeSlot = (data: any) => request.post('/time-slots', data)
 export const updateTimeSlot = (id: number, data: any) => request.put(`/time-slots/${id}`, data)
 export const deleteTimeSlot = (id: number) => request.delete(`/time-slots/${id}`)
 
-export const getTasks = (status?: string) => request.get<Task[]>('/tasks', { params: { status } })
+export const getTasks = (status?: string, priority?: string) => {
+  const params: Record<string, string> = {}
+  if (status) params.status = status
+  if (priority) params.priority = priority
+  return request.get<Task[]>('/tasks', { params })
+}
 export const getTask = (id: number) => request.get<Task>(`/tasks/${id}`)
 export const createTask = (data: any) => request.post('/tasks', data)
 export const updateTask = (id: number, data: any) => request.put(`/tasks/${id}`, data)

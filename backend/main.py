@@ -3,13 +3,14 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import or_, and_
 from datetime import timedelta, datetime
 from typing import List
 import os
 import pandas as pd
 
 from database import engine, get_db, Base
-from models import User, MeetingRoom, SetupTemplate, EquipmentPackage, TimeSlot, Task, TaskHistory, TaskStatus, UserRole
+from models import User, MeetingRoom, SetupTemplate, EquipmentPackage, TimeSlot, Task, TaskHistory, TaskStatus, TaskPriority, UserRole
 from schemas import (
     Token, UserCreate, UserResponse, MeetingRoomCreate, MeetingRoomResponse,
     SetupTemplateCreate, SetupTemplateResponse, EquipmentPackageCreate,
@@ -193,7 +194,7 @@ def list_setup_templates(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    return db.query(SetupTemplate).all()
+    return db.query(SetupTemplate).filter(SetupTemplate.is_active == 1).all()
 
 
 @app.put("/setup-templates/{template_id}", response_model=SetupTemplateResponse)
@@ -222,7 +223,7 @@ def delete_setup_template(
     db_template = db.query(SetupTemplate).filter(SetupTemplate.id == template_id).first()
     if not db_template:
         raise HTTPException(status_code=404, detail="Template not found")
-    db.delete(db_template)
+    db_template.is_active = 0
     db.commit()
     return {"message": "Template deleted"}
 
@@ -245,7 +246,7 @@ def list_equipment_packages(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    return db.query(EquipmentPackage).all()
+    return db.query(EquipmentPackage).filter(EquipmentPackage.is_active == 1).all()
 
 
 @app.put("/equipment-packages/{package_id}", response_model=EquipmentPackageResponse)
@@ -274,7 +275,7 @@ def delete_equipment_package(
     db_package = db.query(EquipmentPackage).filter(EquipmentPackage.id == package_id).first()
     if not db_package:
         raise HTTPException(status_code=404, detail="Package not found")
-    db.delete(db_package)
+    db_package.is_active = 0
     db.commit()
     return {"message": "Package deleted"}
 
@@ -337,6 +338,30 @@ def create_task(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role([UserRole.APPLICANT, UserRole.ADMIN]))
 ):
+    room = db.query(MeetingRoom).filter(
+        MeetingRoom.id == task.meeting_room_id, MeetingRoom.is_active == 1
+    ).first()
+    if not room:
+        raise HTTPException(status_code=400, detail="所选会议室不存在或已停用")
+
+    template = db.query(SetupTemplate).filter(
+        SetupTemplate.id == task.template_id, SetupTemplate.is_active == 1
+    ).first()
+    if not template:
+        raise HTTPException(status_code=400, detail="所选布置模板不存在或已停用")
+
+    package = db.query(EquipmentPackage).filter(
+        EquipmentPackage.id == task.equipment_package_id, EquipmentPackage.is_active == 1
+    ).first()
+    if not package:
+        raise HTTPException(status_code=400, detail="所选设备包不存在或已停用")
+
+    slot = db.query(TimeSlot).filter(
+        TimeSlot.id == task.time_slot_id, TimeSlot.is_active == 1
+    ).first()
+    if not slot:
+        raise HTTPException(status_code=400, detail="所选时段不存在或已停用")
+
     db_task = Task(
         **task.dict(),
         applicant_id=current_user.id,
@@ -363,6 +388,7 @@ def create_task(
 @app.get("/tasks/", response_model=List[TaskResponse])
 def list_tasks(
     status: TaskStatus = None,
+    priority: TaskPriority = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -370,9 +396,16 @@ def list_tasks(
     if current_user.role == UserRole.APPLICANT:
         query = query.filter(Task.applicant_id == current_user.id)
     elif current_user.role == UserRole.STAFF:
-        query = query.filter(Task.staff_id == current_user.id)
+        query = query.filter(
+            or_(
+                Task.staff_id == current_user.id,
+                and_(Task.staff_id.is_(None), Task.status == TaskStatus.PENDING_CONFIRM)
+            )
+        )
     if status:
         query = query.filter(Task.status == status)
+    if priority:
+        query = query.filter(Task.priority == priority)
     return query.order_by(Task.created_at.desc()).all()
 
 
@@ -387,8 +420,11 @@ def get_task(
         raise HTTPException(status_code=404, detail="Task not found")
     if current_user.role == UserRole.APPLICANT and task.applicant_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if current_user.role == UserRole.STAFF and task.staff_id and task.staff_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    if current_user.role == UserRole.STAFF:
+        is_assigned_to_me = task.staff_id == current_user.id
+        is_open_for_pickup = task.staff_id is None and task.status == TaskStatus.PENDING_CONFIRM
+        if not is_assigned_to_me and not is_open_for_pickup:
+            raise HTTPException(status_code=403, detail="Access denied")
     return task
 
 
@@ -405,9 +441,44 @@ def update_task(
     if current_user.role == UserRole.APPLICANT and db_task.applicant_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
 
-    track_fields = ["seats", "equipment_package_id", "time_slot_id", "remarks", "meeting_date"]
+    if current_user.role == UserRole.APPLICANT and db_task.status not in [
+        TaskStatus.PENDING_CONFIRM, TaskStatus.PENDING_SETUP
+    ]:
+        raise HTTPException(status_code=400, detail="当前状态不可编辑任务信息")
 
-    for field, new_value in task_update.dict(exclude_unset=True).items():
+    update_data = task_update.dict(exclude_unset=True)
+
+    if "meeting_room_id" in update_data:
+        room = db.query(MeetingRoom).filter(
+            MeetingRoom.id == update_data["meeting_room_id"], MeetingRoom.is_active == 1
+        ).first()
+        if not room:
+            raise HTTPException(status_code=400, detail="所选会议室不存在或已停用")
+
+    if "template_id" in update_data:
+        tpl = db.query(SetupTemplate).filter(
+            SetupTemplate.id == update_data["template_id"], SetupTemplate.is_active == 1
+        ).first()
+        if not tpl:
+            raise HTTPException(status_code=400, detail="所选布置模板不存在或已停用")
+
+    if "equipment_package_id" in update_data:
+        pkg = db.query(EquipmentPackage).filter(
+            EquipmentPackage.id == update_data["equipment_package_id"], EquipmentPackage.is_active == 1
+        ).first()
+        if not pkg:
+            raise HTTPException(status_code=400, detail="所选设备包不存在或已停用")
+
+    if "time_slot_id" in update_data:
+        slot = db.query(TimeSlot).filter(
+            TimeSlot.id == update_data["time_slot_id"], TimeSlot.is_active == 1
+        ).first()
+        if not slot:
+            raise HTTPException(status_code=400, detail="所选时段不存在或已停用")
+
+    track_fields = ["title", "seats", "equipment_package_id", "time_slot_id", "remarks", "meeting_date", "meeting_room_id", "template_id"]
+
+    for field, new_value in update_data.items():
         old_value = getattr(db_task, field)
         if old_value != new_value:
             if field in track_fields:
@@ -436,6 +507,8 @@ def undo_task_change(
     db_task = db.query(Task).filter(Task.id == task_id).first()
     if not db_task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if current_user.role == UserRole.APPLICANT and db_task.applicant_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     update_histories = db.query(TaskHistory).filter(
         TaskHistory.task_id == task_id,
@@ -483,6 +556,8 @@ def redo_task_change(
     db_task = db.query(Task).filter(Task.id == task_id).first()
     if not db_task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if current_user.role == UserRole.APPLICANT and db_task.applicant_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     undo_histories = db.query(TaskHistory).filter(
         TaskHistory.task_id == task_id,
@@ -532,41 +607,73 @@ def update_task_status(
     if not db_task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    if status_update.status == TaskStatus.PENDING_SETUP:
-        if current_user.role not in [UserRole.ADMIN, UserRole.STAFF]:
-            raise HTTPException(status_code=403, detail="Access denied")
-        db_task.staff_id = current_user.id
+    old_status = db_task.status
+    is_rework = status_update.rework_reason is not None
+    target_status = TaskStatus.PENDING_SETUP if is_rework else status_update.status
 
-    if status_update.status == TaskStatus.SETTING_UP:
-        if current_user.role not in [UserRole.ADMIN, UserRole.STAFF]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    VALID_TRANSITIONS = {
+        TaskStatus.PENDING_CONFIRM: {TaskStatus.PENDING_SETUP, TaskStatus.CANCELLED},
+        TaskStatus.PENDING_SETUP: {TaskStatus.SETTING_UP, TaskStatus.CANCELLED},
+        TaskStatus.SETTING_UP: {TaskStatus.PENDING_ACCEPT, TaskStatus.CANCELLED},
+        TaskStatus.PENDING_ACCEPT: {TaskStatus.COMPLETED, TaskStatus.PENDING_SETUP, TaskStatus.CANCELLED},
+        TaskStatus.COMPLETED: set(),
+        TaskStatus.CANCELLED: set(),
+    }
 
-    if status_update.status == TaskStatus.PENDING_ACCEPT:
-        if current_user.role not in [UserRole.ADMIN, UserRole.STAFF]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if target_status not in VALID_TRANSITIONS.get(old_status, set()):
+        raise HTTPException(
+            status_code=400,
+            detail=f"不允许从 {old_status.value} 状态变更为 {target_status.value} 状态"
+        )
 
-    if status_update.status == TaskStatus.COMPLETED:
-        if current_user.role not in [UserRole.ADMIN, UserRole.APPLICANT]:
-            raise HTTPException(status_code=403, detail="Access denied")
-        if db_task.applicant_id != current_user.id and current_user.role != UserRole.ADMIN:
-            raise HTTPException(status_code=403, detail="Access denied")
+    is_admin = current_user.role == UserRole.ADMIN
+    is_staff = current_user.role == UserRole.STAFF
+    is_applicant = current_user.role == UserRole.APPLICANT
 
-    if status_update.status == TaskStatus.CANCELLED:
-        if current_user.role not in [UserRole.ADMIN, UserRole.APPLICANT]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if target_status == TaskStatus.PENDING_SETUP:
+        if is_rework:
+            if not is_admin and not (is_applicant and db_task.applicant_id == current_user.id):
+                raise HTTPException(status_code=403, detail="仅申请人或管理员可要求返工")
+            if old_status != TaskStatus.PENDING_ACCEPT:
+                raise HTTPException(status_code=400, detail="仅待验收状态可要求返工")
+            db_task.rework_reason = status_update.rework_reason
+        else:
+            if not is_admin and not is_staff:
+                raise HTTPException(status_code=403, detail="仅会务人员或管理员可接单")
+            if db_task.staff_id is not None and db_task.staff_id != current_user.id and not is_admin:
+                raise HTTPException(status_code=403, detail="该任务已被其他会务人员接单")
+            db_task.staff_id = current_user.id
 
-    if status_update.rework_reason:
-        db_task.rework_reason = status_update.rework_reason
-        db_task.status = TaskStatus.PENDING_SETUP
-    else:
-        db_task.status = status_update.status
+    elif target_status == TaskStatus.SETTING_UP:
+        if not is_admin and not is_staff:
+            raise HTTPException(status_code=403, detail="仅会务人员或管理员可开始布置")
+        if not is_admin and db_task.staff_id != current_user.id:
+            raise HTTPException(status_code=403, detail="仅负责该任务的会务人员可操作")
+
+    elif target_status == TaskStatus.PENDING_ACCEPT:
+        if not is_admin and not is_staff:
+            raise HTTPException(status_code=403, detail="仅会务人员或管理员可提交布置完成")
+        if not is_admin and db_task.staff_id != current_user.id:
+            raise HTTPException(status_code=403, detail="仅负责该任务的会务人员可操作")
+
+    elif target_status == TaskStatus.COMPLETED:
+        if not is_admin and not (is_applicant and db_task.applicant_id == current_user.id):
+            raise HTTPException(status_code=403, detail="仅申请人本人或管理员可确认验收")
+
+    elif target_status == TaskStatus.CANCELLED:
+        if is_applicant and db_task.applicant_id != current_user.id:
+            raise HTTPException(status_code=403, detail="仅可取消自己申请的任务")
+        if is_staff:
+            raise HTTPException(status_code=403, detail="会务人员不可取消任务")
+
+    db_task.status = target_status
 
     history = TaskHistory(
         task_id=db_task.id,
         action="status_change",
         field_name="status",
-        old_value=db_task.status,
-        new_value=status_update.status,
+        old_value=old_status.value if isinstance(old_status, TaskStatus) else old_status,
+        new_value=target_status.value if isinstance(target_status, TaskStatus) else target_status,
         created_by=current_user.id
     )
     db.add(history)
