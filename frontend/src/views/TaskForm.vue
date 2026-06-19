@@ -2,7 +2,7 @@
   <div class="task-form">
     <el-card>
       <template #header>
-        <span>创建布置任务</span>
+        <span>{{ isEdit ? '编辑布置任务' : '创建布置任务' }}</span>
       </template>
       <el-form :model="form" :rules="rules" ref="formRef" label-width="120px">
         <el-form-item label="任务标题" prop="title">
@@ -38,7 +38,7 @@
           <el-input v-model="form.remarks" type="textarea" :rows="4" placeholder="请输入备注" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="handleSubmit" :loading="loading">提交</el-button>
+          <el-button type="primary" @click="handleSubmit" :loading="loading">{{ isEdit ? '保存修改' : '提交' }}</el-button>
           <el-button @click="$router.back()">取消</el-button>
         </el-form-item>
       </el-form>
@@ -47,11 +47,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, onMounted, computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   createTask,
+  updateTask,
+  getTask,
   getMeetingRooms,
   getSetupTemplates,
   getEquipmentPackages,
@@ -59,9 +61,13 @@ import {
 } from '@/api'
 import type { MeetingRoom, SetupTemplate, EquipmentPackage, TimeSlot } from '@/types'
 
+const route = useRoute()
 const router = useRouter()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+
+const isEdit = computed(() => !!route.params.id)
+const taskId = computed(() => Number(route.params.id))
 
 const rooms = ref<MeetingRoom[]>([])
 const templates = ref<SetupTemplate[]>([])
@@ -102,14 +108,37 @@ const loadOptions = async () => {
   slots.value = slotsRes
 }
 
+const loadTaskData = async () => {
+  if (!isEdit.value) return
+  try {
+    const res: any = await getTask(taskId.value)
+    form.title = res.title
+    form.meeting_room_id = res.meeting_room_id
+    form.template_id = res.template_id
+    form.equipment_package_id = res.equipment_package_id
+    form.time_slot_id = res.time_slot_id
+    form.meeting_date = res.meeting_date
+    form.seats = res.seats
+    form.remarks = res.remarks || ''
+  } catch (error) {
+    console.error(error)
+    ElMessage.error('加载任务数据失败')
+  }
+}
+
 const handleSubmit = async () => {
   if (!formRef.value) return
   await formRef.value.validate(async (valid) => {
     if (valid) {
       loading.value = true
       try {
-        await createTask(form)
-        ElMessage.success('创建成功')
+        if (isEdit.value) {
+          await updateTask(taskId.value, form)
+          ElMessage.success('修改成功')
+        } else {
+          await createTask(form)
+          ElMessage.success('创建成功')
+        }
         router.push('/tasks')
       } catch (error) {
         console.error(error)
@@ -120,8 +149,9 @@ const handleSubmit = async () => {
   })
 }
 
-onMounted(() => {
-  loadOptions()
+onMounted(async () => {
+  await loadOptions()
+  await loadTaskData()
 })
 </script>
 

@@ -54,9 +54,15 @@
             {{ row.staff?.full_name || '-' }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button type="primary" link @click="$router.push(`/tasks/${row.id}`)">详情</el-button>
+            <el-button
+              v-if="canEditTask(row)"
+              type="warning"
+              link
+              @click="$router.push(`/tasks/${row.id}/edit`)"
+            >编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -111,6 +117,14 @@ const isOverdue = (task: Task): boolean => {
   const now = new Date()
   const deadline = new Date(task.deadline)
   return now > deadline
+}
+
+const canEditTask = (task: Task): boolean => {
+  if (userRole.value === 'admin') return true
+  if (userRole.value === 'applicant' && task.applicant_id === userStore.userId) {
+    return task.status === 'pending_confirm' || task.status === 'pending_setup'
+  }
+  return false
 }
 
 const handleExport = async () => {
